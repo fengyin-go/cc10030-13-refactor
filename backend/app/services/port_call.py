@@ -1,9 +1,14 @@
-"""港口挂靠领域服务：跨模块业务链路（航次→挂靠、挂靠→通关）校验。"""
+"""港口挂靠领域服务：跨模块业务链路（航次→挂靠、挂靠→通关）校验。
+
+申报离港不只改挂靠状态：先由通关申报的补件/撤回办理结果判定能否正式放行，
+错件撤回后港口挂靠不能凭它离港，只能留下一张“此前是否已受理”的待执行申请。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.clearance_workflow import workflow
 from app.services.cross_module import port_call_in_sequence, voyage_exists
 
 
@@ -38,3 +43,17 @@ class PortCallService(BaseModuleService):
         if entry is None:
             return None, missing
         return entry, []
+
+    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        if action == "申报离港":
+            entry = self.get_entry(entry_id)
+            if entry is None:
+                return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+            with workflow.lock:
+                allowed, message = workflow.declare_departure(entry)
+                if not allowed:
+                    # 放行申请留在待执行，挂靠状态不前进，原出口保留说明。
+                    return None, message
+                result, base_message = super().run_action(entry_id, action)
+                return result, f"{base_message}；{message}"
+        return super().run_action(entry_id, action)
